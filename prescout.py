@@ -5,6 +5,7 @@ import os
 import sys
 import getopt
 import xlsxwriter
+from statistics import mean, quantiles
 
 def team_key_to_numeral(team_key):
     """ Returns a string cleansed for internal dict key storage """
@@ -22,7 +23,7 @@ if __name__ == "__main__":
     # Command line arguments
 
     verbose = True
-    debug = False
+    debug = True
 
     args = sys.argv[1:]
     options = "vd"
@@ -89,49 +90,103 @@ if __name__ == "__main__":
             team_numbers.append(team_number)
         team_numbers.sort()
         event_year = tba.event(event_code)["year"]
+        
+        # First pass: Calculate mean and 10th percentile of past three years
+
         team_epas = {}
+        year_1_epas = []
+        year_2_epas = []
+        year_3_epas = []
         for team_number in team_numbers:
             if verbose or debug:
                 print(team_number)
 
-            # Determine prior three years' performance
+            try:
+                epa_recent_1 = sb.get_team_year(team_number, event_year - 1)["epa"]["total_points"]["mean"]
+                year_1_epas.append(epa_recent_1)
+            except UserWarning:
+                if debug:
+                    print("No data found: Year 1")
+            try:
+                epa_recent_2 = sb.get_team_year(team_number, event_year - 2)["epa"]["total_points"]["mean"]
+                year_2_epas.append(epa_recent_2)
+            except UserWarning:
+                if debug:
+                    print("No data found: Year 2")
+            try:
+                epa_recent_3 = sb.get_team_year(team_number, event_year - 3)["epa"]["total_points"]["mean"]
+                year_3_epas.append(epa_recent_3)
+            except UserWarning:
+                if debug:
+                    print("No data found: Year 3")
+
+        year_1_mean = mean(year_1_epas)
+        year_1_10th_percentile = quantiles(year_1_epas, n=10)[0]
+        year_2_mean = mean(year_2_epas)
+        year_2_10th_percentile = quantiles(year_2_epas, n=10)[0]
+        year_3_mean = mean(year_3_epas)
+        year_3_10th_percentile = quantiles(year_3_epas, n=10)[0]
+
+        if verbose or debug:
+            print("Year 1 Mean:\t\t" + str(year_1_mean))
+            print("Year 2 Mean:\t\t" + str(year_2_mean))
+            print("Year 3 Mean:\t\t" + str(year_3_mean))
+            print("Year 1 10th Percentile:\t" + str(year_1_10th_percentile))
+            print("Year 2 10th Percentile:\t" + str(year_2_10th_percentile))
+            print("Year 3 10th Percentile:\t" + str(year_3_10th_percentile))
+
+        # Second pass: Calculate and add to dict
+        
+        recent_epa_summaries = []
+        for team_number in team_numbers:
+            if verbose or debug:
+                print(team_number)
 
             try:
-                epa_recent_1 = sb.get_team_year(team_number, event_year - 1)["epa"]["unitless"]
+                epa_recent_1 = sb.get_team_year(team_number, event_year - 1)["epa"]["total_points"]["mean"]
+                epa_recent_1 = epa_recent_1 / year_1_10th_percentile
             except UserWarning:
-                epa_recent_1 = 0
+                epa_recent_1 = 0.0
             try:
-                epa_recent_2 = sb.get_team_year(team_number, event_year - 2)["epa"]["unitless"]
+                epa_recent_2 = sb.get_team_year(team_number, event_year - 2)["epa"]["total_points"]["mean"]
+                epa_recent_2 = epa_recent_2 / year_2_10th_percentile
             except UserWarning:
-                epa_recent_2 = 0
+                epa_recent_2 = 0.0
             try:
-                epa_recent_3 = sb.get_team_year(team_number, event_year - 3)["epa"]["unitless"]
+                epa_recent_3 = sb.get_team_year(team_number, event_year - 3)["epa"]["total_points"]["mean"]
+                epa_recent_3 = epa_recent_3 / year_3_10th_percentile
             except UserWarning:
-                epa_recent_3 = 0
+                epa_recent_3 = 0.0
+
             
             # Create recent performance weighting
 
-            epa_recent_weighted = 0.0
-
             if epa_recent_1 == 0:
-                epa_recent_weighted = 1250.0 # Very low but not damning
+                epa_recent_weighted = 1.0 # Mean
             elif epa_recent_2 == 0:
                 epa_recent_weighted = epa_recent_1
             elif epa_recent_3 == 0:
                 epa_recent_weighted = 0.67 * epa_recent_1 + 0.33 * epa_recent_2
             else:
                 epa_recent_weighted = 0.5 * epa_recent_1 + 0.333 * epa_recent_2 + 0.167 * epa_recent_3
-            epa_recent_weighted = round(epa_recent_weighted)
+            recent_epa_summaries.append(epa_recent_weighted)
 
             # Create dict
 
             recent_epas = {
-                "recent_weighted_average": epa_recent_weighted,
-                str(event_year - 1): epa_recent_1,
-                str(event_year - 2): epa_recent_2,
-                str(event_year - 3): epa_recent_3
+                "recent_weighted_average": round(epa_recent_weighted, 2),
+                str(event_year - 1): round(epa_recent_1, 2),
+                str(event_year - 2): round(epa_recent_2, 2),
+                str(event_year - 3): round(epa_recent_3, 2)
             }
-            team_epas[team_number] = recent_epas
+            team_epas[str(team_number)] = recent_epas
+
+        epa_summary_mean = mean(recent_epa_summaries)
+        epa_summary_10th_percentile = quantiles(recent_epa_summaries, n=10)[0]
+
+        for team_number in team_numbers:
+            if verbose or debug:
+                print(team_number)
 
         if verbose or debug:
             print("Storing locally...")
@@ -145,6 +200,12 @@ if __name__ == "__main__":
             print("Using local data")
         team_epas = saved_data[event_code]
         event_year = int(event_code[0:4])
+        recent_epa_summaries = []
+        for epas in team_epas.values():
+            recent_epa_summaries.append(epas["recent_weighted_average"])
+        epa_summary_mean = mean(recent_epa_summaries)
+        epa_summary_10th_percentile = quantiles(recent_epa_summaries, n=10)[0]
+
     if debug:
         print("\n\n-------------------------------------------------------------\n\n")
         print("Team EPAs")
@@ -170,11 +231,6 @@ if __name__ == "__main__":
 
         if verbose or debug:
             print("Calculating schedule data...")
-
-        total_event_summary = 0
-        for team_data in sorted_team_epas.values():
-            total_event_summary += team_data["recent_weighted_average"]
-        average_summary_epa = round(total_event_summary / len(sorted_team_epas))
 
         expected_wins = 0
         expected_losses = 0
@@ -220,8 +276,9 @@ if __name__ == "__main__":
             blue_team_2_summary = sorted_team_epas[blue_team_keys[1]]["recent_weighted_average"]
             blue_team_3_summary = sorted_team_epas[blue_team_keys[2]]["recent_weighted_average"]
 
-            red_alliance_summary = red_team_1_summary + red_team_2_summary + red_team_3_summary - 3750
-            blue_alliance_summary = blue_team_1_summary + blue_team_2_summary + blue_team_3_summary - 3750
+            # modifier = 0.0 #3.0 * epa_summary_10th_percentile
+            red_alliance_summary = red_team_1_summary * red_team_2_summary * red_team_3_summary # - modifier
+            blue_alliance_summary = blue_team_1_summary * blue_team_2_summary * blue_team_3_summary # - modifier
             
             # Calculations (direct)
 
@@ -230,10 +287,10 @@ if __name__ == "__main__":
             total_summary_normalized = red_alliance_summary + blue_alliance_summary
             if red_alliance_summary > blue_alliance_summary:
                 favored_alliance = "Red"
-                favored_percent = round((100.0 * red_alliance_summary / total_summary_normalized) - 50.0, 1)
+                favored_percent = round((100.0 * red_alliance_summary / total_summary_normalized), 1)
             elif red_alliance_summary < blue_alliance_summary:
                 favored_alliance = "Blue"
-                favored_percent = round((100.0 * blue_alliance_summary / total_summary_normalized) - 50.0, 1)
+                favored_percent = round((100.0 * blue_alliance_summary / total_summary_normalized), 1)
             else:
                 favored_alliance = "Even"
 
@@ -253,11 +310,11 @@ if __name__ == "__main__":
             average_team_replacement_red_summary = red_alliance_summary
             average_team_replacement_blue_summary = blue_alliance_summary
             if team_alliance == "Red":
-                average_team_replacement_red_summary -= target_team_summary
-                average_team_replacement_red_summary += average_summary_epa
+                average_team_replacement_red_summary /= target_team_summary
+                average_team_replacement_red_summary *= epa_summary_mean
             if team_alliance == "Blue":
-                average_team_replacement_blue_summary -= target_team_summary
-                average_team_replacement_blue_summary += average_summary_epa
+                average_team_replacement_blue_summary /= target_team_summary
+                average_team_replacement_blue_summary *= epa_summary_mean
             
             average_team_favored_alliance = ""
             if red_alliance_summary > blue_alliance_summary:
@@ -481,7 +538,7 @@ if __name__ == "__main__":
     worksheet.write("Q2", average_team_expected_wins)
     worksheet.write("R2", average_team_expected_losses)
     worksheet.write("S2", average_team_expected_ties)
-    worksheet.write("V2", average_summary_epa)
+    worksheet.write("V2", epa_summary_mean)
 
     worksheet.freeze_panes(0, 1)
     worksheet.freeze_panes(1, 0)
